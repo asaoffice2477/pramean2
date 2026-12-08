@@ -548,11 +548,35 @@ async function downloadManagerBook(person,y,r){
  const a=document.createElement('a');a.href=url;a.download='ผลประเมิน_'+person.name+'_'+y+'.xlsx';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 
+// Report display only: keep the server breakdown intact for scoring and Excel.
+function reportFraction21(value){
+ const t=String(value);
+ if(t.includes('/'))return t.split('/').map(BigInt);
+ const [,whole,frac='',repeat='',exp='0']=t.match(/^(\d+)(?:\.(\d*))?(?:\((\d+)\))?(?:e([+-]?\d+))?$/i);
+ const cycle=repeat?10n**BigInt(repeat.length)-1n:1n,scale=BigInt(exp);
+ return [(BigInt(whole+frac)*cycle+BigInt(repeat||0))*(scale>0n?10n**scale:1n),
+         10n**BigInt(frac.length)*cycle*(scale<0n?10n**(-scale):1n)];
+}
+function reportGroups21(groups){
+ const [board,m1,m2,staffGroup]=groups, managers=[m1,m2].filter(g=>g.weight>0);
+ let wn=0n,wd=1n,sn=0n,sd=1n;
+ for(const g of managers){
+  const [w,d]=reportFraction21(g.weight);
+  wn=wn*d+w*wd;wd*=d;
+  if(g.average!=null){const [v,q]=reportFraction21(g.average);sn=sn*q*d+v*w*sd;sd*=q*d;}
+ }
+ let average=null;
+ if(wn&&managers.every(g=>g.average!=null)){
+  const cents=sn*wd*100n/(sd*wn);
+  average=String(cents/100n)+'.'+String(cents%100n).padStart(2,'0');
+ }
+ return [{...board,label:labels9[0]}, {label:'คะแนนผู้จัดการรวม',weight:Number(wn)/Number(wd),n:m1.n+m2.n,average}, {...staffGroup,label:labels9[3]}];
+}
 function managerBars(groups){
- const colors=['#315d85','#995632','#74518b','#24746b'];
+ const colors=['#315d85','#995632','#24746b'];
  return '<section><h3>เปรียบเทียบคะแนนเฉลี่ยรายกลุ่ม</h3><p>คะแนนเต็ม 100 ก่อนถ่วงน้ำหนัก · เฉพาะแบบที่นับคะแนน</p>'+groups.map((g,i)=>{
   const t=String(g.average??''),parts=t.split('/'),value=parts.length===2?Number(parts[0])/Number(parts[1]):parseFloat(t.replace(/[()]/g,''));
-  return '<div style="margin:10px 0"><b>'+esc(labels9[i])+'</b> · '+(g.average==null?(g.weight?'รอแบบประเมิน':'ไม่นับคะแนน'):esc(t)+' / 100')+' · '+esc(g.n)+' คน<div aria-hidden="true" style="height:9px;background:#e7ebef;border-radius:8px;overflow:hidden"><div style="height:100%;width:'+Math.max(0,Math.min(100,value||0))+'%;background:'+colors[i]+'"></div></div></div>'
+  return '<div style="margin:10px 0"><b>'+esc(g.label)+'</b> · '+(g.average==null?(g.weight?'รอแบบประเมิน':'ไม่นับคะแนน'):esc(t)+' / 100')+' · '+esc(g.n)+' คน<div aria-hidden="true" style="height:9px;background:#e7ebef;border-radius:8px;overflow:hidden"><div style="height:100%;width:'+Math.max(0,Math.min(100,value||0))+'%;background:'+colors[i]+'"></div></div></div>'
  }).join('')+'</section>';
 }
 async function managerReport(){const y=year();try{const managers=await rpc('managers9',y);if(managers.length!==2)return toast('ยังไม่ได้กำหนดผู้จัดการ 2 คนสำหรับปีนี้');
@@ -560,7 +584,8 @@ async function managerReport(){const y=year();try{const managers=await rpc('mana
  $('#openReport').onclick=async()=>{try{const id=$('#reportPerson').value;if(!$('#reportMgr').value)throw Error('กรุณาเลือกผู้จัดการผู้เปิดรายงาน');if(!$('#mgrCode').value)throw Error('กรอกรหัสเปิดรายงานส่วนตัวของผู้จัดการที่เลือก');if(!$('#key1').value)throw Error('กรุณากรอกคีย์ของผู้จัดการที่เลือก');const dialog=$('#dlg'),token=AUTH_TOKEN,auth=['reportMgr','mgrCode','key1'].map(k=>$('#'+k).value);
  const clear=()=>{auth.fill('');if(dialog.querySelector('[data-manager-view]'))dialog.innerHTML=''};dialog.addEventListener('close',clear,{once:true});
  const show=async id=>{if(!dialog.open||!auth[0]||token!==AUTH_TOKEN)return;const r=await rpc('rawReport',y,id,...auth);if(!dialog.open||!auth[0]||token!==AUTH_TOKEN)return;
- const body=id?certificate13(staff(id),y,r.result,r.result.comments)+(r.result.duplicates?'<p class="notice">พบใบเดิมซ้ำข้ามบทบาทหรือในบทบาทเดียวกัน '+esc(r.result.duplicates)+' ใบ ไม่นับซ้ำในคะแนนรวม</p>':'')+managerBars(r.result.breakdown)+'<h3>สัดส่วนที่ใช้คำนวณ</h3>'+r.result.breakdown.map((g,i)=>'<p>'+labels9[i]+' '+g.weight+'% · ส่ง '+g.n+' คน · เฉลี่ย '+(g.average==null?'—':esc(g.average))+'</p>').join('')+'<p>ขาด '+(r.result.adjustment.absent??'—')+' · ลา '+(r.result.adjustment.leave??'—')+' · มาสาย '+(r.result.adjustment.late??'—')+'</p><h3>แบบที่ส่งในรอบนี้</h3>'+r.rows.map(v=>'<section class="scoreGroup"><h3>'+esc(v.board?'กรรมการ · '+v.name:'ผู้ประเมิน · '+v.name)+'</h3><small>'+esc(v.at)+'</small>'+Object.keys(catLabel).map((k,i)=>'<p><b>'+esc(catLabel[k])+'</b><br>'+cats[k].map((q,j)=>esc(q)+': '+v.answers[i*3+j]).join('<br>')+'</p>').join('')+'<p>ความเห็น: '+esc(v.comment||'—')+'</p></section>').join(''):r.summary.map(v=>'<section class="scoreGroup"><h3>'+esc(v.name)+'</h3>'+moneyGrade(v.result)+'<button type="button" class="primary" data-raw-person="'+esc(v.id)+'">ดูคะแนนดิบและกราฟ</button></section>').join('');
+ const displayGroups=id?reportGroups21(r.result.breakdown):null;
+ const body=id?certificate13(staff(id),y,r.result,r.result.comments)+(r.result.duplicates?'<p class="notice">พบใบเดิมซ้ำข้ามบทบาทหรือในบทบาทเดียวกัน '+esc(r.result.duplicates)+' ใบ ไม่นับซ้ำในคะแนนรวม</p>':'')+managerBars(displayGroups)+'<h3>สัดส่วนที่ใช้คำนวณ</h3>'+displayGroups.map(g=>'<p>'+esc(g.label)+' '+g.weight+'% · ส่ง '+g.n+' คน · เฉลี่ย '+(g.average==null?'—':esc(g.average))+'</p>').join('')+'<p>ขาด '+(r.result.adjustment.absent??'—')+' · ลา '+(r.result.adjustment.leave??'—')+' · มาสาย '+(r.result.adjustment.late??'—')+'</p><h3>แบบที่ส่งในรอบนี้</h3>'+r.rows.map(v=>'<section class="scoreGroup"><h3>'+esc(v.board?'กรรมการ · '+v.name:'ผู้ประเมิน · '+v.name)+'</h3><small>'+esc(v.at)+'</small>'+Object.keys(catLabel).map((k,i)=>'<p><b>'+esc(catLabel[k])+'</b><br>'+cats[k].map((q,j)=>esc(q)+': '+v.answers[i*3+j]).join('<br>')+'</p>').join('')+'<p>ความเห็น: '+esc(v.comment||'—')+'</p></section>').join(''):r.summary.map(v=>'<section class="scoreGroup"><h3>'+esc(v.name)+'</h3>'+moneyGrade(v.result)+'<button type="button" class="primary" data-raw-person="'+esc(v.id)+'">ดูคะแนนดิบและกราฟ</button></section>').join('');
  modal('รายงานผู้จัดการ · '+esc(id?staff(id).name:'ภาพรวม')+' · '+y,'<div data-manager-view>'+body+'</div>',(id?'<button id="managerBack" type="button">← สรุปทั้งองค์กร</button><button id="exportManagerXlsx" type="button">ดาวน์โหลด Excel คะแนนดิบ</button>':'')+certActions13());const navigate=target=>show(target).catch(e=>toast(e.message));dialog.querySelectorAll('[data-raw-person]').forEach(b=>b.onclick=()=>navigate(b.dataset.rawPerson));if(id)$('#managerBack').onclick=()=>navigate('');if(id)$('#exportManagerXlsx').onclick=async()=>{try{await downloadManagerBook(staff(id),y,r)}catch(e){toast('สร้าง Excel ไม่สำเร็จ: '+e.message)}};observePhotos();};try{await show(id)}catch(e){dialog.removeEventListener('close',clear);auth.fill('');throw e}}catch(e){toast(e.message)}}}catch(e){toast(e.message)}}
 function photoPick(id){let i=document.createElement('input');i.type='file';i.accept='image/*';i.onchange=async()=>{let f=i.files[0];if(!f)return;let im=new Image(),url=URL.createObjectURL(f);im.onerror=()=>{URL.revokeObjectURL(url);toast('เปิดรูปนี้ไม่ได้ กรุณาเลือกไฟล์ JPG, PNG หรือ WebP')};im.onload=async()=>{let c=document.createElement('canvas'),scale=Math.min(320/im.width,320/im.height,1);c.width=im.width*scale;c.height=im.height*scale;c.getContext('2d').drawImage(im,0,0,c.width,c.height);try{await rpc('savePhoto',id,c.toDataURL('image/jpeg',.78));detail()}catch(e){toast(e.message)}URL.revokeObjectURL(url)};im.src=url};i.click()}
 function toast(s){if($('#dlg').open){let m=$('#dlg .form-message');if(!m){m=document.createElement('p');m.className='notice form-message';m.setAttribute('role','alert');$('#dlg .dlgbody').prepend(m)}m.textContent=s}let t=$('#toast');t.textContent=s;t.classList.remove('hidden');setTimeout(()=>t.classList.add('hidden'),3500)}
